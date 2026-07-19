@@ -1,0 +1,12 @@
+{
+  "name": "playfleet",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:api": "echo \"Implement M1 API\" && exit 1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
