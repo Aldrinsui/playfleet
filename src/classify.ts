@@ -33,7 +33,7 @@ export const DEFAULT_RETRY_POLICY: ResolvedRetryPolicy = {
  * Which classes are retryable by default.
  * APP_ASSERTION is NOT retried — that is the product differentiator vs blind CI retry.
  */
-export const RETRYABLE_BY_DEFAULT: ReadonlySet<FailureClass> = new Set([
+export const RETRYABLE_BY_DEFAULT: ReadonlySet<FailureClass> = new Set<FailureClass>([
   "INFRA_BROWSER_CRASH",
   "INFRA_TIMEOUT",
   "INFRA_WORKER",

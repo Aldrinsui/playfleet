@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>playfleet — Playwright control plane</title>
+    <meta
+      name="description"
+      content="Multi-tenant Playwright execution control plane: jobs, workers, failure classification, retries, API keys."
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0f14;
+        --card: #121821;
+        --text: #e7eef7;
+        --muted: #9fb0c3;
+        --accent: #5b9dff;
+        --line: #243041;
+        --ok: #3dd68c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: radial-gradient(1200px 600px at 20% -10%, #1a2740 0%, var(--bg) 55%);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      main {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 48px 20px 80px;
+      }
+      h1 {
+        font-size: clamp(2rem, 4vw, 2.75rem);
+        letter-spacing: -0.03em;
+        margin: 0 0 12px;
+      }
+      .tag {
+        display: inline-block;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--muted);
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 12px;
+        margin-bottom: 18px;
+      }
+      .lead {
+        font-size: 1.125rem;
+        color: var(--muted);
+        max-width: 54ch;
+      }
+      .grid {
+        display: grid;
+        gap: 14px;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        margin: 32px 0;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 16px 16px 14px;
+      }
+      .card h3 {
+        margin: 0 0 6px;
+        font-size: 0.95rem;
+      }
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      pre {
+        background: #0a1018;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+        overflow: auto;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      a { color: var(--accent); }
+      footer {
+        margin-top: 40px;
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      .ok { color: var(--ok); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="tag">open source · multi-tenant · M4 public launch shape</div>
+      <h1>playfleet</h1>
+      <p class="lead">
+        A multi-tenant control plane for running Playwright jobs: queues,
+        isolated workers, failure classification, retries, and API keys —
+        the generalized shape of production browser-automation platforms.
+      </p>
+
+      <div class="grid">
+        <div class="card">
+          <h3>Tenant isolation</h3>
+          <p>Every job is scoped to a tenant. API keys cannot read another tenant’s jobs.</p>
+        </div>
+        <div class="card">
+          <h3>Failure taxonomy</h3>
+          <p>Classify before retry. <code>APP_ASSERTION</code> stops; nav/infra flakes back off.</p>
+        </div>
+        <div class="card">
+          <h3>Concurrency caps</h3>
+          <p>Per-tenant max running jobs. Workers claim with <code>SKIP LOCKED</code>.</p>
+        </div>
+      </div>
+
+      <h2>60-second start</h2>
+      <pre>docker compose up --build -d
+
+# create a tenant + API key (dev bootstrap is open)
+curl -s -X POST localhost:8080/v1/tenants \
+  -H 'content-type: application/json' \
+  -d '{"name":"Acme","slug":"acme","maxConcurrency":2}' | jq .
+
+# use the returned apiKey.secret
+export PF_KEY='pfk_live_…'
+curl -s localhost:8080/v1/me -H "Authorization: Bearer $PF_KEY" | jq .
+
+curl -s -X POST localhost:8080/v1/jobs \
+  -H "Authorization: Bearer $PF_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"name":"smoke","payload":{"suite":"smoke"}}' | jq .</pre>
+
+      <p>
+        Source:
+        <a href="https://github.com/crstnmac/playfleet">github.com/crstnmac/playfleet</a>
+        · Built by
+        <a href="https://criston.dev">Criston Mascarenhas</a>
+      </p>
+
+      <footer>
+        <span class="ok">●</span> API health at <a href="/health">/health</a>
+      </footer>
+    </main>
+  </body>
+</html>

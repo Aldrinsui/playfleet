@@ -1,15 +1,44 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { db, sql } from "./db/client.js";
-import { jobs } from "./db/schema.js";
-import { serializeAttempt, serializeJob } from "./serialize.js";
+import { apiKeys, jobs, tenants } from "./db/schema.js";
+import { serializeAttempt, serializeJob, serializeTenant } from "./serialize.js";
 import { resolveRetryPolicy } from "./classify.js";
 import { listAttemptsForJob } from "./worker/jobs.js";
+import {
+  authenticateApiKey,
+  extractBearerOrApiKey,
+  mintApiKeySecret,
+  slugify,
+  type AuthContext,
+} from "./auth.js";
+import { loadApiEnv } from "./config.js";
+
+type Variables = {
+  auth: AuthContext;
+};
 
 const uuidRe =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const createTenantBody = z.object({
+  name: z.string().min(1).max(120),
+  slug: z
+    .string()
+    .min(2)
+    .max(48)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .optional(),
+  maxConcurrency: z.number().int().min(1).max(100).optional(),
+});
+
+const createApiKeyBody = z.object({
+  name: z.string().min(1).max(80).default("default"),
+});
 
 const createJobBody = z.object({
   name: z.string().min(1).max(200).optional(),
@@ -41,19 +70,36 @@ function requireUuid(id: string) {
   }
 }
 
+async function parseJson(c: { req: { json: () => Promise<unknown> } }) {
+  try {
+    return await c.req.json();
+  } catch {
+    throw new HTTPException(400, { message: "Invalid JSON body" });
+  }
+}
+
+const publicDir = join(process.cwd(), "public");
+
 export function createApp() {
-  const app = new Hono();
+  const app = new Hono<{ Variables: Variables }>();
+  // Lazy env read so import doesn't require DATABASE_URL for tests
+  const getEnv = () => loadApiEnv();
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) {
-      return err.getResponse();
+      const res = err.getResponse();
+      // Prefer JSON body when message set
+      if (err.message && err.status !== 500) {
+        return c.json(
+          { error: err.message, status: err.status },
+          err.status as 400,
+        );
+      }
+      return res;
     }
     if (err instanceof z.ZodError) {
       return c.json(
-        {
-          error: "validation_error",
-          details: err.flatten(),
-        },
+        { error: "validation_error", details: err.flatten() },
         400,
       );
     }
@@ -61,6 +107,7 @@ export function createApp() {
     return c.json({ error: "internal_error" }, 500);
   });
 
+  // —— Public ——
   app.get("/health", async (c) => {
     const started = Date.now();
     try {
@@ -85,20 +132,174 @@ export function createApp() {
     }
   });
 
-  app.post("/v1/jobs", async (c) => {
-    let body: unknown;
+  app.get("/", async (c) => {
     try {
-      body = await c.req.json();
+      const html = await readFile(join(publicDir, "index.html"), "utf8");
+      return c.html(html);
     } catch {
-      throw new HTTPException(400, { message: "Invalid JSON body" });
+      return c.text("playfleet — see /health and README", 200);
+    }
+  });
+
+  /**
+   * Bootstrap a tenant + first API key.
+   * Protected by BOOTSTRAP_SECRET header in production; open in development
+   * when BOOTSTRAP_SECRET is unset.
+   */
+  app.post("/v1/tenants", async (c) => {
+    assertBootstrapAllowed(c.req.header("x-bootstrap-secret"), getEnv());
+    const input = createTenantBody.parse(await parseJson(c));
+    const slug = input.slug ?? slugify(input.name);
+
+    const existing = await db
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.slug, slug))
+      .limit(1);
+    if (existing[0]) {
+      throw new HTTPException(409, { message: "slug already taken" });
     }
 
-    const input = createJobBody.parse(body ?? {});
+    const minted = mintApiKeySecret();
+
+    const tenant = await db.transaction(async (tx) => {
+      const [t] = await tx
+        .insert(tenants)
+        .values({
+          name: input.name,
+          slug,
+          maxConcurrency: input.maxConcurrency ?? 2,
+        })
+        .returning();
+      if (!t) throw new Error("tenant insert failed");
+
+      await tx.insert(apiKeys).values({
+        tenantId: t.id,
+        name: "default",
+        keyPrefix: minted.keyPrefix,
+        keyHash: minted.keyHash,
+      });
+      return t;
+    });
+
+    return c.json(
+      {
+        tenant: serializeTenant(tenant),
+        apiKey: {
+          name: "default",
+          prefix: minted.keyPrefix,
+          /** Shown once — store it. */
+          secret: minted.secret,
+        },
+      },
+      201,
+    );
+  });
+
+  // —— Auth middleware for /v1/* except tenants bootstrap ——
+  app.use("/v1/*", async (c, next) => {
+    if (c.req.method === "POST" && c.req.path === "/v1/tenants") {
+      return next();
+    }
+
+    const secret = extractBearerOrApiKey(
+      c.req.header("authorization"),
+      c.req.header("x-api-key"),
+    );
+    if (!secret) {
+      throw new HTTPException(401, {
+        message: "Missing API key (Authorization: Bearer pfk_live_… or X-API-Key)",
+      });
+    }
+    const auth = await authenticateApiKey(secret);
+    if (!auth) {
+      throw new HTTPException(401, { message: "Invalid or revoked API key" });
+    }
+    c.set("auth", auth);
+    return next();
+  });
+
+  app.get("/v1/me", async (c) => {
+    const auth = c.get("auth");
+    const [running] = await db
+      .select({ n: count() })
+      .from(jobs)
+      .where(
+        and(eq(jobs.tenantId, auth.tenant.id), eq(jobs.status, "running")),
+      );
+    const [queued] = await db
+      .select({ n: count() })
+      .from(jobs)
+      .where(and(eq(jobs.tenantId, auth.tenant.id), eq(jobs.status, "queued")));
+
+    return c.json({
+      tenant: serializeTenant(auth.tenant),
+      apiKey: { id: auth.apiKeyId, name: auth.apiKeyName },
+      usage: {
+        running: Number(running?.n ?? 0),
+        queued: Number(queued?.n ?? 0),
+        maxConcurrency: auth.tenant.maxConcurrency,
+      },
+    });
+  });
+
+  app.post("/v1/api-keys", async (c) => {
+    const auth = c.get("auth");
+    const input = createApiKeyBody.parse(await parseJson(c));
+    const minted = mintApiKeySecret();
+    const [row] = await db
+      .insert(apiKeys)
+      .values({
+        tenantId: auth.tenant.id,
+        name: input.name,
+        keyPrefix: minted.keyPrefix,
+        keyHash: minted.keyHash,
+      })
+      .returning();
+
+    if (!row) throw new HTTPException(500, { message: "Failed to create key" });
+
+    return c.json(
+      {
+        apiKey: {
+          id: row.id,
+          name: row.name,
+          prefix: minted.keyPrefix,
+          secret: minted.secret,
+          createdAt: row.createdAt.toISOString(),
+        },
+      },
+      201,
+    );
+  });
+
+  app.post("/v1/jobs", async (c) => {
+    const auth = c.get("auth");
+    const input = createJobBody.parse(await parseJson(c));
     const policy = resolveRetryPolicy(input.payload.retry);
+
+    // Soft quota: reject enqueue when queued+running already at a hard cap
+    // (maxConcurrency * 10) so a runaway client can't fill the table forever.
+    const hardCap = auth.tenant.maxConcurrency * 10;
+    const [inflight] = await db
+      .select({ n: count() })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.tenantId, auth.tenant.id),
+          inArray(jobs.status, ["queued", "running"]),
+        ),
+      );
+    if (Number(inflight?.n ?? 0) >= hardCap) {
+      throw new HTTPException(429, {
+        message: "TENANT_QUOTA: too many in-flight jobs for this tenant",
+      });
+    }
 
     const [row] = await db
       .insert(jobs)
       .values({
+        tenantId: auth.tenant.id,
         name: input.name,
         payload: input.payload,
         status: "queued",
@@ -115,6 +316,7 @@ export function createApp() {
   });
 
   app.get("/v1/jobs", async (c) => {
+    const auth = c.get("auth");
     const limitRaw = c.req.query("limit");
     const limit = Math.min(
       Math.max(Number.parseInt(limitRaw ?? "20", 10) || 20, 1),
@@ -124,6 +326,7 @@ export function createApp() {
     const rows = await db
       .select()
       .from(jobs)
+      .where(eq(jobs.tenantId, auth.tenant.id))
       .orderBy(desc(jobs.createdAt))
       .limit(limit);
 
@@ -131,11 +334,17 @@ export function createApp() {
   });
 
   app.get("/v1/jobs/:id", async (c) => {
+    const auth = c.get("auth");
     const id = c.req.param("id");
     requireUuid(id);
 
-    const [row] = await db.select().from(jobs).where(eq(jobs.id, id)).limit(1);
+    const [row] = await db
+      .select()
+      .from(jobs)
+      .where(and(eq(jobs.id, id), eq(jobs.tenantId, auth.tenant.id)))
+      .limit(1);
     if (!row) {
+      // Same message whether missing or other-tenant (no existence leak).
       throw new HTTPException(404, { message: "Job not found" });
     }
 
@@ -144,10 +353,15 @@ export function createApp() {
   });
 
   app.get("/v1/jobs/:id/attempts", async (c) => {
+    const auth = c.get("auth");
     const id = c.req.param("id");
     requireUuid(id);
 
-    const [row] = await db.select().from(jobs).where(eq(jobs.id, id)).limit(1);
+    const [row] = await db
+      .select()
+      .from(jobs)
+      .where(and(eq(jobs.id, id), eq(jobs.tenantId, auth.tenant.id)))
+      .limit(1);
     if (!row) {
       throw new HTTPException(404, { message: "Job not found" });
     }
@@ -160,4 +374,26 @@ export function createApp() {
   });
 
   return app;
+}
+
+function assertBootstrapAllowed(
+  provided: string | undefined,
+  env: ReturnType<typeof loadApiEnv>,
+) {
+  const required = env.BOOTSTRAP_SECRET;
+  if (!required) {
+    if (env.NODE_ENV === "production") {
+      throw new HTTPException(403, {
+        message:
+          "Tenant bootstrap disabled: set BOOTSTRAP_SECRET in production",
+      });
+    }
+    // development without secret: open bootstrap (demo / local)
+    return;
+  }
+  if (!provided || provided !== required) {
+    throw new HTTPException(403, {
+      message: "Invalid or missing X-Bootstrap-Secret",
+    });
+  }
 }

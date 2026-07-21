@@ -36,51 +36,81 @@ export const failureClassValues = [
 export type FailureClass = (typeof failureClassValues)[number];
 
 export type RetryPolicy = {
-  /** Total attempts including the first (default 3). */
   maxAttempts?: number;
-  /** Base backoff in ms before attempt 2 (default 500). */
   backoffMs?: number;
-  /** Exponential factor (default 2). */
   backoffFactor?: number;
-  /** Cap on delay between attempts (default 30_000). */
   maxBackoffMs?: number;
 };
 
-/** Default shape of jobs.payload for workers. */
 export type JobPayload = {
   browser?: "chromium" | "firefox" | "webkit";
-  /** Path relative to repo root. Default: examples/smoke */
   projectDir?: string;
-  /** Shell command override (cwd = projectDir). */
   command?: string;
-  /** Wall-clock timeout for one attempt (ms). */
   timeoutMs?: number;
-  /** Built-in suite selector when command is omitted. */
   suite?: "smoke" | "flaky" | "expect-fail";
-  /** @deprecated prefer suite: "expect-fail" */
   expectFail?: boolean;
-  /** How many times the @flaky suite should fail before passing. */
   flakeFails?: number;
-  /** Per-job retry overrides. */
   retry?: RetryPolicy;
   [key: string]: unknown;
 };
+
+export const tenants = pgTable(
+  "tenants",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    /** URL-safe unique handle. */
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    /** Max simultaneous running jobs for this tenant. */
+    maxConcurrency: integer("max_concurrency").notNull().default(2),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [uniqueIndex("tenants_slug_uidx").on(t.slug)],
+);
+
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    name: text("name").notNull().default("default"),
+    /** First chars of the secret for display (e.g. pfk_live_abcd…). */
+    keyPrefix: text("key_prefix").notNull(),
+    /** SHA-256 hex of full secret. Never store plaintext. */
+    keyHash: text("key_hash").notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("api_keys_hash_uidx").on(t.keyHash),
+    index("api_keys_tenant_idx").on(t.tenantId),
+  ],
+);
 
 export const jobs = pgTable(
   "jobs",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
     status: text("status").$type<JobStatus>().notNull().default("queued"),
     payload: jsonb("payload").$type<JobPayload>().notNull().default({}),
     name: text("name"),
     workerId: text("worker_id"),
-    /** Attempts finished so far (success or fail). */
     attemptCount: integer("attempt_count").notNull().default(0),
-    /** Max attempts from policy at enqueue time (denormalized for listing). */
     maxAttempts: integer("max_attempts").notNull().default(3),
-    /** Latest classification (null while never failed an attempt). */
     failureClass: text("failure_class").$type<FailureClass>(),
-    /** When status=queued, worker must wait until this time (retry backoff). */
     nextRunAt: timestamp("next_run_at", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
@@ -97,6 +127,8 @@ export const jobs = pgTable(
   },
   (t) => [
     index("jobs_status_next_run_idx").on(t.status, t.nextRunAt, t.createdAt),
+    index("jobs_tenant_status_idx").on(t.tenantId, t.status),
+    index("jobs_tenant_created_idx").on(t.tenantId, t.createdAt),
   ],
 );
 
@@ -116,9 +148,7 @@ export const jobAttempts = pgTable(
     stdout: text("stdout"),
     stderr: text("stderr"),
     failureClass: text("failure_class").$type<FailureClass>(),
-    /** Short human reason from the classifier. */
     failureReason: text("failure_reason"),
-    /** Policy decision after this attempt. */
     decision: text("decision").$type<
       "succeed" | "retry" | "fail_terminal"
     >(),
@@ -136,6 +166,8 @@ export const jobAttempts = pgTable(
   ],
 );
 
+export type Tenant = typeof tenants.$inferSelect;
+export type ApiKey = typeof apiKeys.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
 export type NewJob = typeof jobs.$inferInsert;
 export type JobAttempt = typeof jobAttempts.$inferSelect;

@@ -1,8 +1,19 @@
-import type { Job, JobAttempt } from "./db/schema.js";
+import type { Job, JobAttempt, Tenant } from "./db/schema.js";
+
+export function serializeTenant(row: Tenant) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    maxConcurrency: row.maxConcurrency,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
 
 export function serializeJob(row: Job, attempts?: JobAttempt[]) {
   const base = {
     id: row.id,
+    tenantId: row.tenantId,
     status: row.status,
     name: row.name,
     payload: row.payload,

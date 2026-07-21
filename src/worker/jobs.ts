@@ -11,7 +11,8 @@ import {
 import type { Classification } from "../classify.js";
 
 /**
- * Claim oldest runnable job: status=queued and next_run_at is null or past.
+ * Claim oldest runnable job whose tenant is under max_concurrency.
+ * Uses FOR UPDATE SKIP LOCKED so multiple workers don't fight.
  */
 export async function claimNextJob(workerId: string): Promise<Job | null> {
   const rows = await sql`
@@ -23,16 +24,24 @@ export async function claimNextJob(workerId: string): Promise<Job | null> {
       next_run_at = NULL,
       updated_at = NOW()
     WHERE id = (
-      SELECT id
-      FROM jobs
-      WHERE status = 'queued'
-        AND (next_run_at IS NULL OR next_run_at <= NOW())
-      ORDER BY created_at ASC
-      FOR UPDATE SKIP LOCKED
+      SELECT j.id
+      FROM jobs j
+      INNER JOIN tenants t ON t.id = j.tenant_id
+      WHERE j.status = 'queued'
+        AND (j.next_run_at IS NULL OR j.next_run_at <= NOW())
+        AND (
+          SELECT COUNT(*)::int
+          FROM jobs r
+          WHERE r.tenant_id = j.tenant_id
+            AND r.status = 'running'
+        ) < t.max_concurrency
+      ORDER BY j.created_at ASC
+      FOR UPDATE OF j SKIP LOCKED
       LIMIT 1
     )
     RETURNING
       id,
+      tenant_id AS "tenantId",
       status,
       payload,
       name,
