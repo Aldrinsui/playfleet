@@ -29,7 +29,19 @@ import {
   listArtifactsForJob,
   resolveArtifactAbsolute,
 } from "./artifacts.js";
-import { listWebhooks, mintWebhookSecret } from "./webhooks.js";
+import {
+  listWebhooks,
+  mintWebhookSecret,
+} from "./webhooks.js";
+import {
+  closeSession,
+  countActiveSessions,
+  createAndStartSession,
+  getSession,
+  listSessions,
+  serializeSession,
+  touchSession,
+} from "./sessions.js";
 
 type Variables = {
   auth: AuthContext;
@@ -61,6 +73,16 @@ const createWebhookBody = z.object({
     .default(["job.terminal"]),
   description: z.string().max(200).optional(),
   enabled: z.boolean().optional(),
+});
+
+const createSessionBody = z.object({
+  name: z.string().min(1).max(120).optional(),
+  browser: z.enum(["chromium", "firefox", "webkit"]).optional(),
+  headless: z.boolean().optional(),
+  /** Idle TTL — closed if no keepalive (default 5m). */
+  idleTtlMs: z.number().int().min(30_000).max(3_600_000).optional(),
+  /** Hard TTL — max lifetime regardless of activity (default 30m). */
+  hardTtlMs: z.number().int().min(60_000).max(7_200_000).optional(),
 });
 
 const createJobBody = z.object({
@@ -496,6 +518,100 @@ export function createApp() {
       .returning({ id: webhooks.id });
     if (!deleted[0]) throw new HTTPException(404, { message: "Webhook not found" });
     return c.json({ deleted: true, id });
+  });
+
+  // ── Sessions (M6 agent browser connect) ──────────────────────────
+
+  app.post("/v1/sessions", async (c) => {
+    const auth = c.get("auth");
+    const input = createSessionBody.parse(await parseJson(c));
+
+    // Sessions share tenant maxConcurrency budget with running jobs.
+    const activeSessions = await countActiveSessions(auth.tenant.id);
+    const [runningJobs] = await db
+      .select({ n: count() })
+      .from(jobs)
+      .where(
+        and(eq(jobs.tenantId, auth.tenant.id), eq(jobs.status, "running")),
+      );
+    const used =
+      activeSessions + Number(runningJobs?.n ?? 0);
+    if (used >= auth.tenant.maxConcurrency) {
+      throw new HTTPException(429, {
+        message:
+          "TENANT_QUOTA: max concurrency reached (sessions + running jobs)",
+      });
+    }
+
+    try {
+      const session = await createAndStartSession({
+        tenantId: auth.tenant.id,
+        name: input.name,
+        browser: input.browser,
+        headless: input.headless,
+        idleTtlMs: input.idleTtlMs,
+        hardTtlMs: input.hardTtlMs,
+      });
+      return c.json(
+        { session: serializeSession(session, { includeConnect: true }) },
+        201,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HTTPException(500, {
+        message: `Failed to start browser session: ${message}`,
+      });
+    }
+  });
+
+  app.get("/v1/sessions", async (c) => {
+    const auth = c.get("auth");
+    const limitRaw = c.req.query("limit");
+    const limit = Math.min(
+      Math.max(Number.parseInt(limitRaw ?? "20", 10) || 20, 1),
+      100,
+    );
+    const rows = await listSessions(auth.tenant.id, limit);
+    return c.json({
+      sessions: rows.map((s) =>
+        serializeSession(s, { includeConnect: s.status === "ready" }),
+      ),
+    });
+  });
+
+  app.get("/v1/sessions/:id", async (c) => {
+    const auth = c.get("auth");
+    const id = c.req.param("id");
+    requireUuid(id);
+    const row = await getSession(auth.tenant.id, id);
+    if (!row) throw new HTTPException(404, { message: "Session not found" });
+    return c.json({
+      session: serializeSession(row, { includeConnect: row.status === "ready" }),
+    });
+  });
+
+  app.post("/v1/sessions/:id/keepalive", async (c) => {
+    const auth = c.get("auth");
+    const id = c.req.param("id");
+    requireUuid(id);
+    const row = await touchSession(auth.tenant.id, id);
+    if (!row) {
+      throw new HTTPException(404, {
+        message: "Session not found or not ready",
+      });
+    }
+    return c.json({
+      session: serializeSession(row, { includeConnect: true }),
+    });
+  });
+
+  app.delete("/v1/sessions/:id", async (c) => {
+    const auth = c.get("auth");
+    const id = c.req.param("id");
+    requireUuid(id);
+    const row = await closeSession(auth.tenant.id, id, "client_close");
+    if (!row) throw new HTTPException(404, { message: "Session not found" });
+    return c.json({ session: serializeSession(row) });
   });
 
   return app;

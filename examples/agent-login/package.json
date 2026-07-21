@@ -1,0 +1,12 @@
+{
+  "name": "playfleet-agent-login-example",
+  "private": true,
+  "type": "module",
+  "description": "Connect to a playfleet session and drive a hosted browser",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.53.1"
+  }
+}

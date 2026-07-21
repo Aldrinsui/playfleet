@@ -242,6 +242,58 @@ export const webhookDeliveries = pgTable(
   (t) => [index("webhook_deliveries_webhook_idx").on(t.webhookId)],
 );
 
+/** Live browser sessions for agent / CDP connect (M6). */
+export const sessionStatusValues = [
+  "starting",
+  "ready",
+  "closing",
+  "closed",
+  "error",
+] as const;
+
+export type SessionStatus = (typeof sessionStatusValues)[number];
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    status: text("status").$type<SessionStatus>().notNull().default("starting"),
+    browser: text("browser")
+      .$type<"chromium" | "firefox" | "webkit">()
+      .notNull()
+      .default("chromium"),
+    /** Playwright connect() WebSocket endpoint (local host binding). */
+    wsEndpoint: text("ws_endpoint"),
+    /** Optional human label */
+    name: text("name"),
+    headless: boolean("headless").notNull().default(true),
+    idleTtlMs: integer("idle_ttl_ms").notNull().default(300_000),
+    hardTtlMs: integer("hard_ttl_ms").notNull().default(1_800_000),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    idleExpiresAt: timestamp("idle_expires_at", { withTimezone: true }).notNull(),
+    hardExpiresAt: timestamp("hard_expires_at", { withTimezone: true }).notNull(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    closeReason: text("close_reason"),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("sessions_tenant_status_idx").on(t.tenantId, t.status),
+    index("sessions_idle_expires_idx").on(t.status, t.idleExpiresAt),
+    index("sessions_hard_expires_idx").on(t.status, t.hardExpiresAt),
+  ],
+);
+
 export type Tenant = typeof tenants.$inferSelect;
 export type ApiKey = typeof apiKeys.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
@@ -249,3 +301,4 @@ export type NewJob = typeof jobs.$inferInsert;
 export type JobAttempt = typeof jobAttempts.$inferSelect;
 export type Artifact = typeof artifacts.$inferSelect;
 export type Webhook = typeof webhooks.$inferSelect;
+export type Session = typeof sessions.$inferSelect;
