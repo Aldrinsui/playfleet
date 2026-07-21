@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import { isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import type { JobPayload } from "../db/schema.js";
 import type { WorkerEnv } from "../config.js";
 
@@ -15,9 +16,6 @@ export type RunResult = {
 
 const DEFAULT_PROJECT = "examples/smoke";
 
-/**
- * Resolve projectDir under workspace root; reject path escape.
- */
 export function resolveProjectDir(
   workspaceRoot: string,
   projectDir: string | undefined,
@@ -35,9 +33,21 @@ export function resolveProjectDir(
   return candidate;
 }
 
+function resolveSuiteGrep(payload: JobPayload): string {
+  if (payload.command?.trim()) {
+    return ""; // custom command owns filtering
+  }
+  if (payload.suite === "flaky") return "@flaky";
+  if (payload.suite === "expect-fail" || payload.expectFail === true) {
+    return "@expect-fail";
+  }
+  return "@smoke";
+}
+
 export async function runPlaywrightJob(
   payload: JobPayload,
   env: WorkerEnv,
+  ctx: { jobId: string; attemptNumber: number },
 ): Promise<RunResult> {
   const cwd = resolveProjectDir(env.WORKSPACE_ROOT, payload.projectDir);
   await access(join(cwd, "package.json")).catch(() => {
@@ -46,9 +56,7 @@ export async function runPlaywrightJob(
 
   const timeoutMs = payload.timeoutMs ?? env.DEFAULT_TIMEOUT_MS;
   const browser = payload.browser ?? "chromium";
-
-  // Default: only @smoke. expectFail selects the intentional red test.
-  const grep = payload.expectFail === true ? "@expect-fail" : "@smoke";
+  const grep = resolveSuiteGrep(payload);
 
   const command =
     payload.command?.trim() ||
@@ -57,9 +65,13 @@ export async function runPlaywrightJob(
       "playwright",
       "test",
       `--project=${browser}`,
-      "--grep",
-      grep,
+      ...(grep ? ["--grep", grep] : []),
     ].join(" ");
+
+  const flakeDir = join(tmpdir(), "playfleet-flakes", ctx.jobId);
+  if (payload.suite === "flaky") {
+    await mkdir(flakeDir, { recursive: true });
+  }
 
   return runShell(command, {
     cwd,
@@ -68,6 +80,10 @@ export async function runPlaywrightJob(
       ...process.env,
       PLAYWRIGHT_BROWSER: browser,
       CI: "1",
+      PLAYFLEET_JOB_ID: ctx.jobId,
+      PLAYFLEET_ATTEMPT: String(ctx.attemptNumber),
+      PLAYFLEET_FLAKE_DIR: flakeDir,
+      PLAYFLEET_FLAKE_FAILS: String(payload.flakeFails ?? 2),
     },
     logMaxChars: env.LOG_MAX_CHARS,
   });
@@ -99,7 +115,6 @@ function runShell(
       const chunk = buf.toString("utf8");
       if (which === "out") stdout += chunk;
       else stderr += chunk;
-      // Soft cap in-memory while streaming
       const max = opts.logMaxChars * 2;
       if (stdout.length > max) stdout = stdout.slice(-max);
       if (stderr.length > max) stderr = stderr.slice(-max);
@@ -133,7 +148,7 @@ function runShell(
     };
 
     child.on("error", (err) => {
-      stderr += `\n[playfleet] spawn error: ${err.message}\n`;
+      stderr += `\n[playwright] spawn error: ${err.message}\n`;
       finish(1);
     });
 
