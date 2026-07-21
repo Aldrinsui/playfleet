@@ -12,6 +12,7 @@ export type RunResult = {
   timedOut: boolean;
   command: string;
   cwd: string;
+  outputDir: string;
 };
 
 const DEFAULT_PROJECT = "examples/smoke";
@@ -34,9 +35,7 @@ export function resolveProjectDir(
 }
 
 function resolveSuiteGrep(payload: JobPayload): string {
-  if (payload.command?.trim()) {
-    return ""; // custom command owns filtering
-  }
+  if (payload.command?.trim()) return "";
   if (payload.suite === "flaky") return "@flaky";
   if (payload.suite === "expect-fail" || payload.expectFail === true) {
     return "@expect-fail";
@@ -57,6 +56,15 @@ export async function runPlaywrightJob(
   const timeoutMs = payload.timeoutMs ?? env.DEFAULT_TIMEOUT_MS;
   const browser = payload.browser ?? "chromium";
   const grep = resolveSuiteGrep(payload);
+  const collectTrace = payload.collectTrace !== false;
+
+  const outputDir = join(
+    tmpdir(),
+    "playfleet-runs",
+    ctx.jobId,
+    `attempt-${ctx.attemptNumber}`,
+  );
+  await mkdir(outputDir, { recursive: true });
 
   const command =
     payload.command?.trim() ||
@@ -65,6 +73,7 @@ export async function runPlaywrightJob(
       "playwright",
       "test",
       `--project=${browser}`,
+      `--output=${outputDir}`,
       ...(grep ? ["--grep", grep] : []),
     ].join(" ");
 
@@ -73,7 +82,7 @@ export async function runPlaywrightJob(
     await mkdir(flakeDir, { recursive: true });
   }
 
-  return runShell(command, {
+  const result = await runShell(command, {
     cwd,
     timeoutMs,
     env: {
@@ -84,9 +93,13 @@ export async function runPlaywrightJob(
       PLAYFLEET_ATTEMPT: String(ctx.attemptNumber),
       PLAYFLEET_FLAKE_DIR: flakeDir,
       PLAYFLEET_FLAKE_FAILS: String(payload.flakeFails ?? 2),
+      PLAYFLEET_OUTPUT_DIR: outputDir,
+      PLAYFLEET_TRACE: collectTrace ? "1" : "0",
     },
     logMaxChars: env.LOG_MAX_CHARS,
   });
+
+  return { ...result, outputDir };
 }
 
 function runShell(
@@ -97,7 +110,7 @@ function runShell(
     env: NodeJS.ProcessEnv;
     logMaxChars: number;
   },
-): Promise<RunResult> {
+): Promise<Omit<RunResult, "outputDir">> {
   return new Promise((resolvePromise) => {
     const child = spawn(command, {
       cwd: opts.cwd,

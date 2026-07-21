@@ -7,6 +7,7 @@ import {
   integer,
   uniqueIndex,
   index,
+  boolean,
 } from "drizzle-orm/pg-core";
 
 /** Job lifecycle. Retries re-enter `queued` until terminal. */
@@ -20,7 +21,6 @@ export const jobStatusValues = [
 
 export type JobStatus = (typeof jobStatusValues)[number];
 
-/** Failure taxonomy codes (M3). */
 export const failureClassValues = [
   "INFRA_BROWSER_CRASH",
   "INFRA_TIMEOUT",
@@ -51,6 +51,8 @@ export type JobPayload = {
   expectFail?: boolean;
   flakeFails?: number;
   retry?: RetryPolicy;
+  /** Capture Playwright trace zip (default true). */
+  collectTrace?: boolean;
   [key: string]: unknown;
 };
 
@@ -58,10 +60,8 @@ export const tenants = pgTable(
   "tenants",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    /** URL-safe unique handle. */
     slug: text("slug").notNull(),
     name: text("name").notNull(),
-    /** Max simultaneous running jobs for this tenant. */
     maxConcurrency: integer("max_concurrency").notNull().default(2),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -81,9 +81,7 @@ export const apiKeys = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
     name: text("name").notNull().default("default"),
-    /** First chars of the secret for display (e.g. pfk_live_abcd…). */
     keyPrefix: text("key_prefix").notNull(),
-    /** SHA-256 hex of full secret. Never store plaintext. */
     keyHash: text("key_hash").notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
@@ -166,8 +164,88 @@ export const jobAttempts = pgTable(
   ],
 );
 
+export const artifacts = pgTable(
+  "artifacts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    jobId: uuid("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    attemptId: uuid("attempt_id").references(() => jobAttempts.id, {
+      onDelete: "set null",
+    }),
+    kind: text("kind")
+      .$type<"trace" | "log" | "bundle">()
+      .notNull()
+      .default("trace"),
+    filename: text("filename").notNull(),
+    contentType: text("content_type").notNull().default("application/zip"),
+    /** Relative path under ARTIFACTS_DIR */
+    storagePath: text("storage_path").notNull(),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("artifacts_job_idx").on(t.jobId),
+    index("artifacts_tenant_idx").on(t.tenantId),
+  ],
+);
+
+export const webhooks = pgTable(
+  "webhooks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    /** HMAC secret (stored plaintext for signing outbound — rotate via recreate). */
+    secret: text("secret").notNull(),
+    /** Events to subscribe: job.succeeded, job.failed, job.terminal */
+    events: jsonb("events")
+      .$type<string[]>()
+      .notNull()
+      .default(["job.terminal"]),
+    enabled: boolean("enabled").notNull().default(true),
+    description: text("description"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index("webhooks_tenant_idx").on(t.tenantId)],
+);
+
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    webhookId: uuid("webhook_id")
+      .notNull()
+      .references(() => webhooks.id, { onDelete: "cascade" }),
+    jobId: uuid("job_id").references(() => jobs.id, { onDelete: "set null" }),
+    event: text("event").notNull(),
+    statusCode: integer("status_code"),
+    success: boolean("success").notNull().default(false),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index("webhook_deliveries_webhook_idx").on(t.webhookId)],
+);
+
 export type Tenant = typeof tenants.$inferSelect;
 export type ApiKey = typeof apiKeys.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
 export type NewJob = typeof jobs.$inferInsert;
 export type JobAttempt = typeof jobAttempts.$inferSelect;
+export type Artifact = typeof artifacts.$inferSelect;
+export type Webhook = typeof webhooks.$inferSelect;

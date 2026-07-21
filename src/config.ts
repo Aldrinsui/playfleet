@@ -1,20 +1,21 @@
 import { z } from "zod";
 import { hostname } from "node:os";
+import { join } from "node:path";
 
 const baseSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
   DATABASE_URL: z.string().min(1),
+  ARTIFACTS_DIR: z
+    .string()
+    .min(1)
+    .default(join(process.cwd(), "data", "artifacts")),
 });
 
 const apiSchema = baseSchema.extend({
   PORT: z.coerce.number().int().positive().default(8080),
   HOST: z.string().default("0.0.0.0"),
-  /**
-   * Required to call POST /v1/tenants in production.
-   * In development, bootstrap is open when unset.
-   */
   BOOTSTRAP_SECRET: z.string().min(1).optional(),
 });
 

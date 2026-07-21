@@ -47,8 +47,11 @@ services:
       PORT: "8080"
       HOST: "0.0.0.0"
       DATABASE_URL: postgres://playfleet:playfleet@postgres:5432/playfleet
+      ARTIFACTS_DIR: /data/artifacts
     ports:
       - "8080:8080"
+    volumes:
+      - pf_artifacts:/data/artifacts
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,6 +80,9 @@ services:
       POLL_INTERVAL_MS: "1000"
       DEFAULT_TIMEOUT_MS: "60000"
       WORKSPACE_ROOT: /app
+      ARTIFACTS_DIR: /data/artifacts
+    volumes:
+      - pf_artifacts:/data/artifacts
     depends_on:
       postgres:
         condition: service_healthy
@@ -87,3 +93,4 @@ services:
 volumes:
   pf_pg:
   pf_minio:
+  pf_artifacts:

@@ -1,12 +1,20 @@
 import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { stream } from "hono/streaming";
 import { z } from "zod";
 import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { db, sql } from "./db/client.js";
-import { apiKeys, jobs, tenants } from "./db/schema.js";
-import { serializeAttempt, serializeJob, serializeTenant } from "./serialize.js";
+import { apiKeys, artifacts, jobs, tenants, webhooks } from "./db/schema.js";
+import {
+  serializeArtifact,
+  serializeAttempt,
+  serializeJob,
+  serializeTenant,
+  serializeWebhook,
+} from "./serialize.js";
 import { resolveRetryPolicy } from "./classify.js";
 import { listAttemptsForJob } from "./worker/jobs.js";
 import {
@@ -17,6 +25,11 @@ import {
   type AuthContext,
 } from "./auth.js";
 import { loadApiEnv } from "./config.js";
+import {
+  listArtifactsForJob,
+  resolveArtifactAbsolute,
+} from "./artifacts.js";
+import { listWebhooks, mintWebhookSecret } from "./webhooks.js";
 
 type Variables = {
   auth: AuthContext;
@@ -40,6 +53,16 @@ const createApiKeyBody = z.object({
   name: z.string().min(1).max(80).default("default"),
 });
 
+const createWebhookBody = z.object({
+  url: z.string().url().max(2000),
+  events: z
+    .array(z.enum(["job.succeeded", "job.failed", "job.terminal"]))
+    .min(1)
+    .default(["job.terminal"]),
+  description: z.string().max(200).optional(),
+  enabled: z.boolean().optional(),
+});
+
 const createJobBody = z.object({
   name: z.string().min(1).max(200).optional(),
   payload: z
@@ -51,6 +74,7 @@ const createJobBody = z.object({
       suite: z.enum(["smoke", "flaky", "expect-fail"]).optional(),
       expectFail: z.boolean().optional(),
       flakeFails: z.number().int().min(0).max(10).optional(),
+      collectTrace: z.boolean().optional(),
       retry: z
         .object({
           maxAttempts: z.number().int().min(1).max(20).optional(),
@@ -138,6 +162,15 @@ export function createApp() {
       return c.html(html);
     } catch {
       return c.text("playfleet — see /health and README", 200);
+    }
+  });
+
+  app.get("/dashboard", async (c) => {
+    try {
+      const html = await readFile(join(publicDir, "dashboard.html"), "utf8");
+      return c.html(html);
+    } catch {
+      return c.text("Dashboard missing", 404);
     }
   });
 
@@ -349,7 +382,13 @@ export function createApp() {
     }
 
     const attempts = await listAttemptsForJob(id);
-    return c.json({ job: serializeJob(row, attempts) });
+    const arts = await listArtifactsForJob(id);
+    return c.json({
+      job: {
+        ...serializeJob(row, attempts),
+        artifacts: arts.map(serializeArtifact),
+      },
+    });
   });
 
   app.get("/v1/jobs/:id/attempts", async (c) => {
@@ -371,6 +410,92 @@ export function createApp() {
       jobId: id,
       attempts: attempts.map(serializeAttempt),
     });
+  });
+
+  app.get("/v1/jobs/:id/artifacts", async (c) => {
+    const auth = c.get("auth");
+    const id = c.req.param("id");
+    requireUuid(id);
+    const [row] = await db
+      .select()
+      .from(jobs)
+      .where(and(eq(jobs.id, id), eq(jobs.tenantId, auth.tenant.id)))
+      .limit(1);
+    if (!row) throw new HTTPException(404, { message: "Job not found" });
+    const arts = await listArtifactsForJob(id);
+    return c.json({ jobId: id, artifacts: arts.map(serializeArtifact) });
+  });
+
+  app.get("/v1/artifacts/:id/download", async (c) => {
+    const auth = c.get("auth");
+    const id = c.req.param("id");
+    requireUuid(id);
+    const [row] = await db
+      .select()
+      .from(artifacts)
+      .where(and(eq(artifacts.id, id), eq(artifacts.tenantId, auth.tenant.id)))
+      .limit(1);
+    if (!row) throw new HTTPException(404, { message: "Artifact not found" });
+
+    const env = getEnv();
+    let abs: string;
+    try {
+      abs = resolveArtifactAbsolute(env.ARTIFACTS_DIR, row.storagePath);
+    } catch {
+      throw new HTTPException(404, { message: "Artifact missing on disk" });
+    }
+
+    c.header("content-type", row.contentType);
+    c.header(
+      "content-disposition",
+      `attachment; filename="${row.filename.replace(/"/g, "")}"`,
+    );
+    return stream(c, async (s) => {
+      const rs = createReadStream(abs);
+      for await (const chunk of rs) {
+        await s.write(chunk as Uint8Array);
+      }
+    });
+  });
+
+  app.get("/v1/webhooks", async (c) => {
+    const auth = c.get("auth");
+    const rows = await listWebhooks(auth.tenant.id);
+    return c.json({ webhooks: rows.map((w) => serializeWebhook(w)) });
+  });
+
+  app.post("/v1/webhooks", async (c) => {
+    const auth = c.get("auth");
+    const input = createWebhookBody.parse(await parseJson(c));
+    const secret = mintWebhookSecret();
+    const [row] = await db
+      .insert(webhooks)
+      .values({
+        tenantId: auth.tenant.id,
+        url: input.url,
+        secret,
+        events: input.events,
+        description: input.description,
+        enabled: input.enabled ?? true,
+      })
+      .returning();
+    if (!row) throw new HTTPException(500, { message: "Failed to create webhook" });
+    return c.json(
+      { webhook: serializeWebhook(row, { includeSecret: true }) },
+      201,
+    );
+  });
+
+  app.delete("/v1/webhooks/:id", async (c) => {
+    const auth = c.get("auth");
+    const id = c.req.param("id");
+    requireUuid(id);
+    const deleted = await db
+      .delete(webhooks)
+      .where(and(eq(webhooks.id, id), eq(webhooks.tenantId, auth.tenant.id)))
+      .returning({ id: webhooks.id });
+    if (!deleted[0]) throw new HTTPException(404, { message: "Webhook not found" });
+    return c.json({ deleted: true, id });
   });
 
   return app;

@@ -11,3 +11,6 @@ examples/**/test-results/
 examples/**/playwright-report/
 examples/**/blob-report/
 
+
+data/
+

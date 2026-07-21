@@ -1,59 +1,57 @@
 # playfleet
 
-Multi-tenant **Playwright execution control plane**: jobs, workers, failure classification, retries, API keys.
+Multi-tenant **Playwright execution control plane**: jobs, workers, failure classification, retries, API keys, artifacts, webhooks.
 
-> Status: **M4 public launch** — tenant isolation + API keys. Built in public by [Criston Mascarenhas](https://criston.dev).
+> Status: **M5** — artifacts + signed webhooks + light dashboard.
 
-## Why
+## Demo bar (M5)
 
-CI `npx playwright test` is fine until you need tenant isolation, concurrency caps, artifact retention, and retries that don’t hide real failures. playfleet is that control plane.
-
-## Quick start
+Submit → fail → retry → download trace zip; webhook fires on terminal state. Dashboard at `/dashboard`.
 
 ```bash
-docker compose up --build -d
-open http://localhost:8080          # landing
-curl -s localhost:8080/health | jq .
+# 1. bootstrap tenant
+curl -s -X POST localhost:8080/v1/tenants \
+  -H 'content-type: application/json' \
+  -d '{"name":"Demo","slug":"demo-m5"}' | jq .
+export PF_KEY='…secret once…'
+
+# 2. webhook sink (optional)
+# python3 -m http.server won't work; use webhook.site or:
+# npx localtunnel / a requestbin URL
+curl -s -X POST localhost:8080/v1/webhooks \
+  -H "Authorization: Bearer $PF_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://webhook.site/YOUR-UUID","events":["job.terminal"]}' | jq .
+
+# 3. flaky job (retries then succeeds; stores logs + playwright-output zip)
+curl -s -X POST localhost:8080/v1/jobs \
+  -H "Authorization: Bearer $PF_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"name":"flaky-m5","payload":{"suite":"flaky","flakeFails":2,"retry":{"maxAttempts":5,"backoffMs":300}}}' | jq .
+
+# 4. poll + download artifacts
+JOB=…
+curl -s localhost:8080/v1/jobs/$JOB -H "Authorization: Bearer $PF_KEY" | jq '.job | {status,attemptCount,artifacts}'
+# GET /v1/artifacts/:id/download with same Bearer header
 ```
 
-### Local (no Docker for app)
+Open **http://localhost:8080/dashboard**, paste the API key.
+
+## Quick start (local)
 
 ```bash
-cp .env.example .env
-npm install && npm run db:migrate && npm run smoke:install
-npm run dev:api      # t1
-npm run dev:worker   # t2
+# Postgres (or docker compose up postgres -d)
+export DATABASE_URL=postgres://playfleet:playfleet@localhost:5432/playfleet
+npm install
+npm run db:migrate
+npm run dev:api      # :8080
+npm run dev:worker  # claims jobs, writes data/artifacts
 ```
 
-## Demo bar (M4) — two tenants cannot see each other
+Smoke fixtures need Playwright browsers once:
 
 ```bash
-# Bootstrap tenants (open in development; prod needs X-Bootstrap-Secret)
-A=$(curl -s -X POST localhost:8080/v1/tenants \
-  -H 'content-type: application/json' \
-  -d '{"name":"Acme","slug":"acme","maxConcurrency":2}')
-B=$(curl -s -X POST localhost:8080/v1/tenants \
-  -H 'content-type: application/json' \
-  -d '{"name":"Beta","slug":"beta","maxConcurrency":1}')
-
-KEY_A=$(echo "$A" | jq -r .apiKey.secret)
-KEY_B=$(echo "$B" | jq -r .apiKey.secret)
-
-JOB_A=$(curl -s -X POST localhost:8080/v1/jobs \
-  -H "Authorization: Bearer $KEY_A" \
-  -H 'content-type: application/json' \
-  -d '{"name":"acme-only"}' | jq -r .job.id)
-
-# Tenant B cannot read A's job
-curl -s -o /tmp/b.json -w "%{http_code}" \
-  -H "Authorization: Bearer $KEY_B" \
-  localhost:8080/v1/jobs/$JOB_A
-# → 404
-
-# Tenant A can
-curl -s -H "Authorization: Bearer $KEY_A" \
-  localhost:8080/v1/jobs/$JOB_A | jq .job.name
-# → "acme-only"
+cd examples/smoke && npx playwright install chromium
 ```
 
 ## Auth
@@ -63,47 +61,61 @@ curl -s -H "Authorization: Bearer $KEY_A" \
 | `Authorization` | `Bearer pfk_live_…` |
 | or `X-API-Key` | `pfk_live_…` |
 
-Secrets are shown **once** at create time; only SHA-256 hashes are stored.
+Secrets are SHA-256 hashed at rest. Shown once on create.
+
+## Endpoints
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
-| `GET` | `/` | public | Landing page |
-| `GET` | `/health` | public | |
-| `POST` | `/v1/tenants` | bootstrap | Create tenant + first key |
-| `GET` | `/v1/me` | key | Tenant + usage |
-| `POST` | `/v1/api-keys` | key | Mint another key |
-| `POST` | `/v1/jobs` | key | Scoped to tenant |
-| `GET` | `/v1/jobs` | key | Tenant-only list |
-| `GET` | `/v1/jobs/:id` | key | 404 if other tenant |
-| `GET` | `/v1/jobs/:id/attempts` | key | Attempt timeline |
+| GET | `/` | no | Landing |
+| GET | `/dashboard` | browser key | Light UI |
+| GET | `/health` | no | Liveness |
+| POST | `/v1/tenants` | bootstrap | Create tenant + first key |
+| GET | `/v1/me` | yes | Tenant + usage |
+| POST | `/v1/api-keys` | yes | Mint another key |
+| POST | `/v1/jobs` | yes | Enqueue |
+| GET | `/v1/jobs` | yes | List (tenant-scoped) |
+| GET | `/v1/jobs/:id` | yes | Detail + attempts + artifacts |
+| GET | `/v1/jobs/:id/artifacts` | yes | Artifact list |
+| GET | `/v1/artifacts/:id/download` | yes | Stream file |
+| GET/POST/DELETE | `/v1/webhooks` | yes | Signed callbacks |
 
-Production: set `BOOTSTRAP_SECRET` and send `X-Bootstrap-Secret` on `POST /v1/tenants`.
+### Webhook signature
 
-## Concurrency
+```
+X-Playfleet-Signature: sha256=<hmac_hex>
+X-Playfleet-Event: job.succeeded | job.failed | job.terminal
+X-Playfleet-Delivery: <id>
+```
 
-- Each tenant has `maxConcurrency` (default 2).
-- Workers only claim a job if that tenant’s **running** count is below the cap.
-- Enqueue hard-cap = `maxConcurrency * 10` (429 `TENANT_QUOTA`).
+HMAC-SHA256 over the raw JSON body with the webhook secret (`whsec_…`).
 
-## Failure taxonomy (M3)
+## Architecture
 
-| Code | Default |
-|------|---------|
-| `INFRA_*` / `APP_NAV_TIMEOUT` / `UNKNOWN` | retry |
-| `APP_ASSERTION` / `AUTH_FAILED` / `TENANT_QUOTA` | **no retry** |
+```
+Client + API key
+    │
+    ▼
+ Hono API ── Postgres (tenants, jobs, attempts, artifacts, webhooks)
+    │
+    ▼
+ Worker(s) ── claim (SKIP LOCKED + tenant concurrency)
+    │         ├── Playwright (trace on → zip under ARTIFACTS_DIR)
+    │         ├── classify + retry / terminal
+    │         └── HMAC webhooks on terminal
+```
 
 ## Roadmap
 
-- [x] M0–M3
-- [x] M4 Multi-tenant + API keys
-- [ ] M5 Artifacts + webhooks + dashboard
-- [ ] M6 Session mode (`connectOverCDP`)
-- [ ] M7 Polish / benchmarks
-
-## Stack
-
-TypeScript · Node · Hono · Drizzle · Postgres · Redis · Docker · Playwright
+| Milestone | Status |
+|-----------|--------|
+| M0 scaffold | done |
+| M1 API + queue | done |
+| M2 worker executes | done |
+| M3 retries + classification | done |
+| M4 multi-tenant + API keys | done |
+| **M5 artifacts + webhooks + dashboard** | **done** |
 
 ## License
 
-MIT
+MIT — built in public for the job-search portfolio.

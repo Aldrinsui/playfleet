@@ -93,12 +93,12 @@
   </head>
   <body>
     <main>
-      <div class="tag">open source · multi-tenant · M4 public launch shape</div>
+      <div class="tag">open source · multi-tenant · M5 artifacts + webhooks</div>
       <h1>playfleet</h1>
       <p class="lead">
         A multi-tenant control plane for running Playwright jobs: queues,
-        isolated workers, failure classification, retries, and API keys —
-        the generalized shape of production browser-automation platforms.
+        isolated workers, failure classification, retries, API keys, traces,
+        and signed webhooks — the generalized shape of production browser-automation platforms.
       </p>
 
       <div class="grid">
@@ -111,8 +111,8 @@
           <p>Classify before retry. <code>APP_ASSERTION</code> stops; nav/infra flakes back off.</p>
         </div>
         <div class="card">
-          <h3>Concurrency caps</h3>
-          <p>Per-tenant max running jobs. Workers claim with <code>SKIP LOCKED</code>.</p>
+          <h3>Artifacts + webhooks</h3>
+          <p>Trace/log bundles per attempt. HMAC-signed callbacks on terminal state.</p>
         </div>
       </div>
 
@@ -142,6 +142,7 @@ curl -s -X POST localhost:8080/v1/jobs \
 
       <footer>
         <span class="ok">●</span> API health at <a href="/health">/health</a>
+        · <a href="/dashboard">Dashboard</a>
       </footer>
     </main>
   </body>

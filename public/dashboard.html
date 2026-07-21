@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>playfleet dashboard</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0b0f14; --card:#121821; --text:#e7eef7; --muted:#9fb0c3; --line:#243041; --accent:#5b9dff; --ok:#3dd68c; --bad:#ff6b7a; --warn:#f5c542; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid var(--line); background:#0e141d; position:sticky; top:0; }
+    header a { color:var(--accent); text-decoration:none; }
+    main { max-width:1100px; margin:0 auto; padding:18px; }
+    input, button, select { background:#0a1018; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+    button { cursor:pointer; background:#1a2740; }
+    button.primary { background:var(--accent); color:#041018; border:none; font-weight:600; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { color:var(--muted); font-weight:600; }
+    .muted { color:var(--muted); }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); }
+    .succeeded { color:var(--ok); }
+    .failed { color:var(--bad); }
+    .running, .queued { color:var(--warn); }
+    pre { white-space:pre-wrap; word-break:break-word; background:#0a1018; border:1px solid var(--line); border-radius:8px; padding:10px; font-size:12px; max-height:280px; overflow:auto; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .hidden { display:none; }
+    a.btn { color:var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>playfleet</strong> <span class="muted">dashboard</span></div>
+    <div class="row">
+      <a href="/">Landing</a>
+      <button id="logoutBtn" class="hidden">Log out</button>
+    </div>
+  </header>
+  <main>
+    <section id="login" class="card">
+      <h2>API key</h2>
+      <p class="muted">Paste a <code>pfk_live_…</code> key. Stored only in this browser (localStorage).</p>
+      <div class="row">
+        <input id="apiKey" type="password" placeholder="pfk_live_…" style="min-width:320px;flex:1" />
+        <button class="primary" id="loginBtn">Connect</button>
+      </div>
+      <p id="loginErr" class="failed"></p>
+    </section>
+
+    <section id="app" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <div id="tenantLabel"></div>
+            <div class="muted" id="usageLabel"></div>
+          </div>
+          <div class="row">
+            <button id="refreshBtn">Refresh</button>
+            <button class="primary" id="newJobBtn">Run smoke</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Jobs</h3>
+        <table>
+          <thead><tr><th>Name</th><th>Status</th><th>Attempts</th><th>Class</th><th>Created</th></tr></thead>
+          <tbody id="jobsBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card hidden" id="detailCard">
+        <div class="row" style="justify-content:space-between">
+          <h3 id="detailTitle">Job</h3>
+          <button id="closeDetail">Close</button>
+        </div>
+        <div id="detailMeta" class="muted"></div>
+        <h4>Attempts</h4>
+        <div id="attempts"></div>
+        <h4>Artifacts</h4>
+        <div id="arts"></div>
+        <h4>Logs (latest)</h4>
+        <pre id="logs"></pre>
+      </div>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const KEY = 'playfleet_api_key';
+    let apiKey = localStorage.getItem(KEY) || '';
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'content-type': 'application/json' }, opts.headers || {});
+      if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+      const res = await fetch(path, { ...opts, headers });
+      const text = await res.text();
+      let body = null;
+      try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+      if (!res.ok) throw new Error((body && body.error) || res.statusText);
+      return body;
+    }
+
+    function showApp(on) {
+      $('login').classList.toggle('hidden', on);
+      $('app').classList.toggle('hidden', !on);
+      $('logoutBtn').classList.toggle('hidden', !on);
+    }
+
+    function statusClass(s) {
+      return 'pill ' + (s || '');
+    }
+
+    async function loadMe() {
+      const me = await api('/v1/me');
+      $('tenantLabel').textContent = me.tenant.name + ' (@' + me.tenant.slug + ')';
+      $('usageLabel').textContent = `running ${me.usage.running} · queued ${me.usage.queued} · maxConcurrency ${me.usage.maxConcurrency}`;
+    }
+
+    async function loadJobs() {
+      const data = await api('/v1/jobs?limit=50');
+      const tb = $('jobsBody');
+      tb.innerHTML = '';
+      for (const j of data.jobs) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><a class="btn" href="#" data-id="${j.id}">${j.name || j.id.slice(0,8)}</a></td>
+          <td><span class="${statusClass(j.status)}">${j.status}</span></td>
+          <td>${j.attemptCount}/${j.maxAttempts}</td>
+          <td>${j.failureClass || '—'}</td>
+          <td class="muted">${new Date(j.createdAt).toLocaleString()}</td>`;
+        tr.querySelector('a').onclick = (e) => { e.preventDefault(); openJob(j.id); };
+        tb.appendChild(tr);
+      }
+    }
+
+    async function openJob(id) {
+      const data = await api('/v1/jobs/' + id);
+      const j = data.job;
+      $('detailCard').classList.remove('hidden');
+      $('detailTitle').textContent = (j.name || 'Job') + ' · ' + j.status;
+      $('detailMeta').textContent = j.id + (j.failureClass ? ' · ' + j.failureClass : '') + (j.errorMessage ? ' · ' + j.errorMessage : '');
+      const attempts = j.attempts || [];
+      $('attempts').innerHTML = attempts.map(a =>
+        `<div class="card" style="margin:8px 0">#${a.attemptNumber} <span class="${statusClass(a.status)}">${a.status}</span>
+         · decision=${a.decision || '—'} · class=${a.failureClass || '—'} · exit=${a.exitCode ?? '—'}
+         <div class="muted">${a.failureReason || ''}</div></div>`
+      ).join('') || '<p class="muted">No attempts yet</p>';
+      const arts = j.artifacts || [];
+      $('arts').innerHTML = arts.length
+        ? arts.map(a => `<div><a class="btn" href="${a.downloadPath}" data-dl="${a.id}">${a.kind}: ${a.filename}</a> <span class="muted">(${a.sizeBytes} B)</span></div>`).join('')
+        : '<p class="muted">No artifacts yet</p>';
+      $('arts').querySelectorAll('a[data-dl]').forEach(el => {
+        el.onclick = async (e) => {
+          e.preventDefault();
+          const res = await fetch(el.getAttribute('href'), { headers: { Authorization: 'Bearer ' + apiKey } });
+          if (!res.ok) return alert('Download failed');
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = el.textContent.split(': ').slice(1).join(': ') || 'artifact';
+          a.click(); URL.revokeObjectURL(url);
+        };
+      });
+      $('logs').textContent = (j.stdout || '') + '\n' + (j.stderr || '');
+    }
+
+    $('loginBtn').onclick = async () => {
+      apiKey = $('apiKey').value.trim();
+      try {
+        await loadMe();
+        localStorage.setItem(KEY, apiKey);
+        showApp(true);
+        await loadJobs();
+        $('loginErr').textContent = '';
+      } catch (e) {
+        $('loginErr').textContent = e.message;
+        apiKey = '';
+      }
+    };
+    $('logoutBtn').onclick = () => { localStorage.removeItem(KEY); apiKey=''; showApp(false); };
+    $('refreshBtn').onclick = () => { loadMe(); loadJobs(); };
+    $('closeDetail').onclick = () => $('detailCard').classList.add('hidden');
+    $('newJobBtn').onclick = async () => {
+      await api('/v1/jobs', { method:'POST', body: JSON.stringify({ name: 'dashboard-smoke', payload: { suite: 'smoke' } }) });
+      await loadJobs();
+    };
+
+    if (apiKey) {
+      $('apiKey').value = apiKey;
+      $('loginBtn').click();
+    }
+  </script>
+</body>
+</html>

@@ -1,4 +1,10 @@
-import type { Job, JobAttempt, Tenant } from "./db/schema.js";
+import type {
+  Artifact,
+  Job,
+  JobAttempt,
+  Tenant,
+  Webhook,
+} from "./db/schema.js";
 
 export function serializeTenant(row: Tenant) {
   return {
@@ -57,5 +63,33 @@ export function serializeAttempt(row: JobAttempt) {
     startedAt: row.startedAt.toISOString(),
     finishedAt: row.finishedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function serializeArtifact(row: Artifact) {
+  return {
+    id: row.id,
+    jobId: row.jobId,
+    attemptId: row.attemptId,
+    kind: row.kind,
+    filename: row.filename,
+    contentType: row.contentType,
+    sizeBytes: row.sizeBytes,
+    downloadPath: `/v1/artifacts/${row.id}/download`,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function serializeWebhook(row: Webhook, opts?: { includeSecret?: boolean }) {
+  return {
+    id: row.id,
+    url: row.url,
+    events: row.events,
+    enabled: row.enabled,
+    description: row.description,
+    secret: opts?.includeSecret ? row.secret : undefined,
+    secretHint: row.secret.slice(0, 12) + "…",
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
