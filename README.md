@@ -4,8 +4,6 @@ Multi-tenant **Playwright execution control plane** — job queues, workers, fai
 
 Built in public as a portfolio/control-plane slice of production browser-automation platforms (think fleet orchestration, not “SDET helpers”).
 
-> Status: **M7** — recruiter-ready polish. M0–M6 features shipped.
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
