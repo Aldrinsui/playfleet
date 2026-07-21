@@ -1,9 +1,9 @@
-import { serve } from "@hono/node-server";
-import { loadEnv } from "./config.js";
+import { loadApiEnv } from "./config.js";
 import { createApp } from "./app.js";
+import { serve } from "@hono/node-server";
 
 async function main() {
-  const env = loadEnv();
+  const env = loadApiEnv();
   const app = createApp();
 
   console.log(

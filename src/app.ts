@@ -4,10 +4,20 @@ import { z } from "zod";
 import { desc, eq } from "drizzle-orm";
 import { db, sql } from "./db/client.js";
 import { jobs } from "./db/schema.js";
+import { serializeJob } from "./serialize.js";
 
 const createJobBody = z.object({
   name: z.string().min(1).max(200).optional(),
-  payload: z.record(z.unknown()).default({}),
+  payload: z
+    .object({
+      browser: z.enum(["chromium", "firefox", "webkit"]).optional(),
+      projectDir: z.string().min(1).max(500).optional(),
+      command: z.string().min(1).max(2000).optional(),
+      timeoutMs: z.number().int().positive().max(30 * 60_000).optional(),
+      expectFail: z.boolean().optional(),
+    })
+    .passthrough()
+    .default({}),
 });
 
 export function createApp() {
@@ -115,19 +125,4 @@ export function createApp() {
   });
 
   return app;
-}
-
-function serializeJob(row: typeof jobs.$inferSelect) {
-  return {
-    id: row.id,
-    status: row.status,
-    name: row.name,
-    payload: row.payload,
-    startedAt: row.startedAt?.toISOString() ?? null,
-    finishedAt: row.finishedAt?.toISOString() ?? null,
-    exitCode: row.exitCode,
-    errorMessage: row.errorMessage,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
 }

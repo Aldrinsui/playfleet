@@ -6,3 +6,8 @@ dist/
 .DS_Store
 coverage/
 .drizzle/
+examples/**/node_modules/
+examples/**/test-results/
+examples/**/playwright-report/
+examples/**/blob-report/
+

@@ -41,6 +41,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: api
     environment:
       NODE_ENV: production
       PORT: "8080"
@@ -63,6 +64,25 @@ services:
       timeout: 5s
       retries: 12
       start_period: 15s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://playfleet:playfleet@postgres:5432/playfleet
+      WORKER_ID: worker-1
+      POLL_INTERVAL_MS: "1000"
+      DEFAULT_TIMEOUT_MS: "60000"
+      WORKSPACE_ROOT: /app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   pf_pg:
