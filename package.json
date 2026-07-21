@@ -1,6 +1,6 @@
 {
   "name": "playfleet",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Multi-tenant Playwright execution control plane",
@@ -21,6 +21,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:classify": "tsx src/classify.selfcheck.ts",
     "demo:agent": "node examples/agent-login/index.mjs",
+    "bench": "node scripts/bench.mjs",
+    "bench:write": "BENCH_WRITE=1 node scripts/bench.mjs",
     "smoke:install": "npm --prefix examples/smoke install && npx --prefix examples/smoke playwright install chromium",
     "postinstall": "node -e \"try{require('fs').accessSync('examples/smoke/package.json')}catch{process.exit(0)}\""
   },
