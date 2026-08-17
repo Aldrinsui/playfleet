@@ -30,6 +30,7 @@ import {
   resolveArtifactAbsolute,
 } from "./artifacts.js";
 import {
+  listWebhookDeliveries,
   listWebhooks,
   mintWebhookSecret,
 } from "./webhooks.js";
@@ -485,6 +486,26 @@ export function createApp() {
     const rows = await listWebhooks(auth.tenant.id);
     return c.json({ webhooks: rows.map((w) => serializeWebhook(w)) });
   });
+  app.get("/v1/webhooks/:id/deliveries", async (c) => {
+  const auth = c.get("auth");
+  const id = c.req.param("id");
+  requireUuid(id);
+
+  const rawLimit = c.req.query("limit");
+  const limit = rawLimit === undefined ? 50 : Number(rawLimit);
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new HTTPException(400, {
+      message: "limit must be an integer between 1 and 100",
+    });
+  }
+
+  const rows = await listWebhookDeliveries(id, auth.tenant.id, limit);
+
+  return c.json({
+    deliveries: rows,
+  });
+});
 
   app.post("/v1/webhooks", async (c) => {
     const auth = c.get("auth");

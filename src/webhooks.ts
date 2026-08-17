@@ -26,6 +26,29 @@ export async function listWebhooks(tenantId: string): Promise<Webhook[]> {
     .where(eq(webhooks.tenantId, tenantId))
     .orderBy(desc(webhooks.createdAt));
 }
+export async function listWebhookDeliveries(
+  webhookId: string,
+  tenantId: string,
+  limit = 50,
+) {
+  return db
+    .select({
+      event: webhookDeliveries.event,
+      success: webhookDeliveries.success,
+      statusCode: webhookDeliveries.statusCode,
+      createdAt: webhookDeliveries.createdAt,
+    })
+    .from(webhookDeliveries)
+    .innerJoin(webhooks, eq(webhookDeliveries.webhookId, webhooks.id))
+    .where(
+      and(
+        eq(webhooks.id, webhookId),
+        eq(webhooks.tenantId, tenantId),
+      ),
+    )
+    .orderBy(desc(webhookDeliveries.createdAt))
+    .limit(limit);
+}
 
 export async function dispatchJobWebhooks(job: Job): Promise<void> {
   if (job.status !== "succeeded" && job.status !== "failed") return;
